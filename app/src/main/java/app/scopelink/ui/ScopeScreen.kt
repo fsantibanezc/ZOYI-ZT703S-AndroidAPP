@@ -3,6 +3,7 @@ package app.scopelink.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -59,13 +62,16 @@ fun ScopeApp(state: UiState, vm: ScopeViewModel) {
     when (val link = state.link) {
       is Link.Connected -> Column(Modifier.fillMaxSize()) {
         TopBar(state, link, vm)
-        when (state.view) {
-          ViewMode.Scope ->
-            if (link.meterProfile) NotInScope(state.screen, vm) else ScopeView(state, vm)
-          ViewMode.Mirror -> MirrorView(state, vm)
+        Box(Modifier.fillMaxSize()) {
+          when (state.view) {
+            ViewMode.Scope ->
+              if (link.meterProfile) NotInScope(state.screen, vm) else ScopeView(state, vm)
+            ViewMode.Mirror -> MirrorView(state, vm)
+          }
+          if (state.showLog) LogOverlay(Modifier.align(Alignment.BottomStart))
         }
       }
-      else -> ConnectionScreen(link, vm)
+      else -> ConnectionScreen(link, state, vm)
     }
     state.message?.let { msg ->
       LaunchedEffect(msg) { delay(3500); vm.dismissMessage() }
@@ -77,9 +83,9 @@ fun ScopeApp(state: UiState, vm: ScopeViewModel) {
 // ---- Connection -------------------------------------------------------------------------------
 
 @Composable
-private fun ConnectionScreen(link: Link, vm: ScopeViewModel) {
+private fun ConnectionScreen(link: Link, state: UiState, vm: ScopeViewModel) {
   Column(
-    Modifier.fillMaxSize().padding(48.dp),
+    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
     verticalArrangement = Arrangement.Center,
     horizontalAlignment = Alignment.CenterHorizontally,
   ) {
@@ -92,12 +98,29 @@ private fun ConnectionScreen(link: Link, vm: ScopeViewModel) {
         Text(if (link == Link.Connecting) "Connecting…" else "Allow USB access in the dialog", color = Muted)
       }
       is Link.Failed -> Text(link.message, color = StopRed)
-      else -> Text("Connect the ZT703S with a USB-C cable.", color = Color.White, fontSize = 18.sp)
+      else -> Text("Connect the ZT703S with a USB cable.", color = Color.White, fontSize = 18.sp)
+    }
+    if (link !is Link.Connected) UsbDiagnostics(state)
+    val logVersion by app.scopelink.scpi.TransportLog.version.collectAsState()
+    val log = androidx.compose.runtime.remember(logVersion) { app.scopelink.scpi.TransportLog.snapshot() }
+    if (log.isNotEmpty()) {
+      Spacer(Modifier.height(12.dp))
+      Text("Connection log (select to copy):", color = Muted, fontSize = 12.sp)
+      androidx.compose.foundation.text.selection.SelectionContainer {
+        Text(
+          log.joinToString("\n"),
+          color = Muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+          modifier = Modifier.fillMaxWidth().background(Panel).padding(8.dp),
+        )
+      }
     }
     Spacer(Modifier.height(24.dp))
     Text(
-      "The instrument must run OpenOSC firmware with USB enabled\n" +
-        "(Settings → Files & USB → USB controller: Auto or On) and the 200/100 performance profile.",
+      "On the instrument: OpenOSC firmware, Settings → Files & USB → USB controller set to Enabled\n" +
+        "(or Auto), and the 200 MHz performance profile: OpenOSC turns USB off in the others.\n" +
+        "Cable: if nothing is listed below, use a USB-A-to-C cable with a USB-C OTG adapter on the\n" +
+        "tablet. C-to-C cables only work if the instrument's port tells the tablet to act as host.\n" +
+        "Some tablets also need USB OTG switched on in their settings.",
       color = Muted,
       fontSize = 14.sp,
     )
@@ -148,7 +171,11 @@ private fun TopBar(state: UiState, link: Link.Connected, vm: ScopeViewModel) {
       Text("Sweep ${status.sweep}", color = Muted)
     }
     Spacer(Modifier.weight(1f))
-    Text(String.format("%.1f fps", state.framesPerSecond), color = Muted, fontFamily = FontFamily.Monospace)
+    Text(
+      String.format("%.1f fps", state.framesPerSecond),
+      color = if (state.showLog) Color.White else Muted, fontFamily = FontFamily.Monospace,
+      modifier = Modifier.clickable { vm.toggleLog() },
+    )
     Text("OpenOSC ${link.version}", color = Muted)
     SingleChoiceSegmentedButtonRow {
       ViewMode.entries.forEachIndexed { i, mode ->
@@ -236,6 +263,9 @@ private fun ControlPanel(state: UiState, vm: ScopeViewModel, modifier: Modifier)
       FilledTonalButton(onClick = vm::forceTrigger, modifier = Modifier.weight(1f)) { Text("FORCE") }
     }
     if (s == null) return@Column
+
+    Section("Acquisition", Color.White)
+    Choice(listOf("Fast", "Peak detect"), if (state.peakDetect) 1 else 0) { vm.setPeakDetect(it == 1) }
 
     Section("Horizontal", Color.White)
     Stepper("Time/div", perDiv(s.timeScale, "s"), { vm.timebase(-1) }, { vm.timebase(1) })
@@ -349,4 +379,38 @@ private fun KeyRow(content: @Composable RowScope.() -> Unit) =
 @Composable
 private fun RowScope.Key(name: String, vm: ScopeViewModel, label: String = name) {
   FilledTonalButton(onClick = { vm.key(name) }, modifier = Modifier.weight(1f).height(52.dp)) { Text(label) }
+}
+
+@Composable
+private fun UsbDiagnostics(state: UiState) {
+  Spacer(Modifier.height(16.dp))
+  val lines = buildList {
+    if (!state.usbHost) add("This device does not report USB host support: it cannot talk to USB instruments.")
+    if (state.usbDevices.isEmpty()) add("USB devices seen: none")
+    else {
+      add("USB devices seen:")
+      state.usbDevices.forEach { add("  $it") }
+    }
+  }
+  androidx.compose.foundation.text.selection.SelectionContainer {
+    Text(
+      lines.joinToString("\n"),
+      color = if (state.usbHost) Color.White else StopRed,
+      fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+      modifier = Modifier.background(Panel).padding(10.dp),
+    )
+  }
+}
+
+@Composable
+private fun LogOverlay(modifier: Modifier) {
+  val version by app.scopelink.scpi.TransportLog.version.collectAsState()
+  val log = androidx.compose.runtime.remember(version) { app.scopelink.scpi.TransportLog.snapshot().takeLast(12) }
+  androidx.compose.foundation.text.selection.SelectionContainer(modifier.padding(12.dp)) {
+    Text(
+      log.joinToString("\n"),
+      color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 11.sp,
+      modifier = Modifier.background(Color(0xE0141A21)).padding(8.dp),
+    )
+  }
 }

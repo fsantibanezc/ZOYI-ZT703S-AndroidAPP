@@ -21,8 +21,10 @@ phone or tablet screen over a USB-C cable.
 ## Requirements
 
 - An Android device that supports USB host (OTG), Android 8.0 or later. A tablet in landscape works best.
-- OpenOSC firmware on the instrument, with USB enabled (**Settings → Files & USB → USB controller**:
-  Auto or On) and the 200/100 performance profile. OpenOSC turns USB off in the faster profiles.
+- OpenOSC firmware on the instrument, 0.21.19 or later (tested on 0.21.19). Hold **MENU** to open
+  Settings, then:
+  - **Files & USB → USB controller**: Enabled (or Auto);
+  - **Device → Performance → Run mode**: 200 / 100. OpenOSC turns USB off in the faster profiles.
 - A USB-C cable. The phone supplies power, so the instrument may charge from the phone.
 
 ## Build and install
@@ -40,25 +42,49 @@ re-enumerates (MODE key, mode switch).
 
 | Layer | File | Notes |
 | --- | --- | --- |
-| USB | `usb/UsbTmcTransport.kt` | USBTMC on interface 0 (VID 0x0483, PID 0x572A) through Android's USB host API: no driver, no third-party library. Uses INITIATE_CLEAR to resynchronise after a timeout. |
-| SCPI | `scpi/ScpiClient.kt` | One exchange at a time (mutex), IEEE 488.2 block parsing. |
-| Protocol | `scpi/Waveform.kt`, `scpi/ScopeState.kt` | Parses `WAV:ENV?` frames, `ACQ:SETT?`, `ACQ:STAT?`, `WAV:MEAS?`, and holds the firmware's timebase and V/div step tables. |
-| UI | `ui/ScopeViewModel.kt`, `ui/ScopeScreen.kt`, `ui/WaveformView.kt` | Compose. Polls `ACQ:SETT?`, `ACQ:STAT?` and `WAV:ENV? 2000` each frame, and measurements every fourth frame. Mirror mode polls `DISP:DATA?`. |
+| USB | `usb/UsbTmcTransport.kt` | Finds the instrument (VID 0x0483, PID 0x572A) and maps USBTMC interface 0 to Android's USB host API: no driver, no third-party library. |
+| USBTMC | `scpi/UsbTmc.kt` | The message layer, independent of Android and unit-tested against a fake device. Never has two read requests open (the firmware halts Bulk-OUT for that): a late reply to a timed-out query is read and dropped. USBTMC CLEAR only as recovery after a failed write. |
+| SCPI | `scpi/ScpiClient.kt` | One exchange at a time (mutex), IEEE 488.2 blocks, the connection log. |
+| Protocol | `scpi/Waveform.kt`, `scpi/ScopeState.kt`, `scpi/LocalMeasure.kt` | Frames of `WAV:FRAM?` / `WAV:ENV?` (volts = (byte − 128 − y-origin) × y-increment), `ACQ:SETT?` / `ACQ:STAT?`, the firmware's step tables, and readouts computed from the frame. |
+| UI | `ui/ScopeViewModel.kt`, `ui/ScopeScreen.kt`, `ui/WaveformView.kt` | Compose: polling, controls, the scope and mirror views. |
 
 The commands are documented in [`docs/SCPI_DESKTOP.md`](https://github.com/bve/OpenOSC/blob/main/docs/SCPI_DESKTOP.md) in the OpenOSC repository.
 
-## Not yet checked on hardware
+### Frame rate
 
-The code follows the OpenOSC firmware sources, but it has not yet been run against a real instrument.
-Check these first:
+The instrument answers USB once per pass of its main loop, and a pass is slow while it draws the
+trace on its own screen. So a frame is one exchange whenever possible:
 
-1. **Vertical position sign.** The trace is drawn at `(V + CHANn:OFFS) / V/div` divisions above
-   the centre (Rigol convention). If the traces sit mirrored about the centre compared with the
-   instrument, flip the sign in `WaveformView.yFor` and `drawTrace`.
-2. **Untriggered records.** A record whose x-origin is 0 is drawn from the left edge.
-3. **Frame rate.** USB is full-speed (12 Mbit/s). One frame is about 8 KB, so expect the
-   instrument's own acquisition rate. Mirror mode moves a 150 KB 16-bit BMP per frame and runs at a
-   few frames per second.
+- `WAV:SNAP;:WAV:FRAM?` returns the previous record and fetches the next: 1200 points per channel,
+  every Nth sample (`WAV:POIN:MODE STR`), which the firmware streams straight from the record.
+  Returning the record matters: while a USB session holds one, the instrument refuses its own keys
+  ("Finish data transfer first").
+- **Peak detect** uses `WAV:ENV? 600` (min/max pairs) instead. It keeps narrow pulses, but the
+  firmware stages those pairs 512 bytes per main-loop pass, so it is slower.
+- Settings are read when the frame shows a change (sample spacing, points, a channel's scale or
+  zero), after a command from the app, and otherwise one field every third frame. OpenOSC 0.22+
+  answers the grouped `ACQ:SETT?` / `ACQ:STAT?`; on 0.21.x the app reads the same fields one by one.
+- Readouts (frequency, Vpp, Vrms, mean) come from the frame, not from `WAV:MEAS?`, which scans the
+  whole record on the instrument. Frequency prefers the hardware counter.
+
+Measured on a ZT703S with OpenOSC 0.21.19: about 6–9 frames per second with the trace on the
+instrument's screen, about 35 with one of its menus open. Tap the fps counter to see the
+connection log, with a timing line every 5 s.
+
+## Limits
+
+- A display-only shift or zoom of a trace on the instrument is not visible over USB: the app draws
+  at the V/div and offset the instrument reports.
+- In Fast mode, readouts are estimates from 1200 points per channel; Vpp can miss narrow peaks.
+- A record whose x-origin is 0 (untriggered) is drawn from the left edge.
+
+## License
+
+ScopeLink is licensed under the [GNU General Public License v3.0](LICENSE), the same license as
+[OpenOSC](https://github.com/bve/OpenOSC).
+
+All product names and trademarks belong to their respective owners. This project is not
+affiliated with or endorsed by the instrument's manufacturer or the OpenOSC project.
 
 ## Credits
 

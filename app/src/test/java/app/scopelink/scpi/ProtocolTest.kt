@@ -24,10 +24,11 @@ class ProtocolTest {
   }
 
   @Test fun envelopeFrameParses() {
-    // Two channels, type 1 (min/max), 3 buckets each: the layout WAV:ENV? sends.
+    // Two channels, type 1 (min/max), 3 buckets each: the layout WAV:ENV? sends. Bytes are the signed
+    // ADC code + 128; yOrigin is the record's zero in signed codes (CH1 0, CH2 -28).
     val header = "42,2\n" +
-      "CHAN1,0,1,3,1,0.000001,-0.0000015,0,0.04,128,128\n" +
-      "CHAN2,0,1,3,1,0.000001,-0.0000015,0,0.08,100,128\n"
+      "CHAN1,0,1,3,1,0.000001,-0.0000015,0,0.04,0,128\n" +
+      "CHAN2,0,1,3,1,0.000001,-0.0000015,0,0.08,-28,128\n"
     val data = byteArrayOf(118, 138.toByte(), 128.toByte(), 128.toByte(), 0, 255.toByte()) +
       byteArrayOf(100, 110, 90, 100, 100, 100)
     val frame = FrameParser.parse(header.toByteArray() + data)
@@ -37,14 +38,16 @@ class ProtocolTest {
     assertEquals(1, ch1.channel)
     assertTrue(ch1.peak)
     assertEquals(3, ch1.points)
-    assertEquals(-0.4, ch1.min(0), 1e-9) // (118 - 128) * 0.04
+    assertEquals(-0.4, ch1.min(0), 1e-9) // (118 - 128 - 0) * 0.04
     assertEquals(0.4, ch1.max(0), 1e-9)
-    assertEquals(127 * 0.04, ch1.max(2), 1e-9) // Bytes are unsigned.
+    assertEquals(0.0, ch1.min(1), 1e-9) // Byte 128 is code 0: 0 V when the zero is code 0.
+    assertEquals(-128 * 0.04, ch1.min(2), 1e-9) // Byte 0: the bottom rail.
+    assertEquals(127 * 0.04, ch1.max(2), 1e-9) // Byte 255: the top rail (bytes are unsigned).
     assertEquals(-0.0000015, ch1.time(0), 1e-15)
     assertEquals(0.0000005, ch1.time(2), 1e-15)
     val ch2 = frame.channels[1]
-    assertEquals(0.8, ch2.max(0), 1e-9) // (110 - 100) * 0.08
-    assertEquals(-0.8, ch2.min(1), 1e-9)
+    assertEquals(0.8, ch2.max(0), 1e-9) // (110 - 128 + 28) * 0.08
+    assertEquals(-0.8, ch2.min(1), 1e-9) // (90 - 128 + 28) * 0.08
   }
 
   @Test fun settingsParse() {
