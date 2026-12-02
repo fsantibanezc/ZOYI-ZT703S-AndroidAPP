@@ -9,6 +9,10 @@ phone or tablet screen over a USB-C cable.
 > [installation guide](https://github.com/bve/OpenOSC#installation). This project is not affiliated
 > with OpenOSC or the instrument's manufacturer.
 
+![ScopeLink on a tablet: a 1 kHz square wave on CH1 at 500 mV/div and 1 ms/div, with frequency, Vpp, Vrms and mean below the trace and the control panel on the right](docs/images/scope-view.png)
+
+*ScopeLink on a tablet, connected to a ZT703S running OpenOSC 0.21.19: a 1 kHz square wave on CH1.*
+
 - **Scope view**: both channels drawn full-screen on a 10 × 8 division graticule, with the trigger
   point, trigger level and channel grounds marked. Below the traces: per-division scales and
   frequency, Vpp, Vrms and mean for each channel. The side panel has Run/Stop, Single, Auto, Force,
