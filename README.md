@@ -1,13 +1,16 @@
 # ScopeLink
 
-Android app that shows a ZT703S running [OpenOSC](https://github.com/bve/OpenOSC) firmware on a
-phone or tablet screen over a USB-C cable.
+Shows and controls a ZT703S running [OpenOSC](https://github.com/bve/OpenOSC) firmware on a bigger
+screen over a USB-C cable. There is an [Android app](#android-app) for phones and tablets and a
+[desktop app](#desktop-app) for Linux.
 
-> This is an independent client app. It requires the open-source **OpenOSC** firmware by
+> This is an independent client. It requires the open-source **OpenOSC** firmware by
 > [bve/OpenOSC](https://github.com/bve/OpenOSC) on the instrument; it does not work with the stock
 > firmware. Install OpenOSC by following its
 > [installation guide](https://github.com/bve/OpenOSC#installation). This project is not affiliated
 > with OpenOSC or the instrument's manufacturer.
+
+## Android app
 
 ![ScopeLink on a tablet: a 1 kHz square wave on CH1 at 500 mV/div and 1 ms/div, with frequency, Vpp, Vrms and mean below the trace and the control panel on the right](docs/images/scope-view.png)
 
@@ -25,18 +28,44 @@ phone or tablet screen over a USB-C cable.
   **Save CSV** saves every sample of one acquisition to Download/ScopeLink. On Android 8 and 9, both go
   to the app's own folder.
 
-There is also a [Linux version](desktop/README.md) in Python, which saves screenshots and waveforms (CSV).
+Download the APK from the [latest release](https://github.com/fsantibanezc/ZOYI-ZT703S-AndroidAPP/releases/latest).
+
+## Desktop app
+
+![The desktop app's window: a square wave on CH1 above a sine wave on CH2, readouts below, the control panel on the right, and Screenshot, Save CSV and Open folder buttons at the top](docs/images/desktop-scope.png)
+
+*The desktop app on Linux, here showing the simulated instrument that comes with it.*
+
+A Python app with the same Scope and Mirror views and the same controls as on Android. With
+[uv](https://docs.astral.sh/uv/) installed, plug the instrument in and run:
+
+```sh
+cd desktop
+uv run scopelink
+```
+
+- **Screenshot** saves a PNG of the trace and its readouts, as below, or of the instrument's own
+  screen in Mirror view.
+- **Save CSV** saves every sample of one acquisition: time, and volts for each channel that is on.
+- Files go to `~/ScopeLink`, named by date and time.
+- The same code works from your own Python scripts, to change settings and read waveforms as NumPy arrays.
+
+<img src="docs/images/desktop-saved.png" width="600" alt="A saved screenshot: the two traces on the graticule with the scales and readouts below, without the window's buttons">
+
+*A picture saved with the Screenshot button (simulated signals).*
+
+The [desktop README](desktop/README.md) covers serial port access, options and a script example.
 
 ## Requirements
 
-- An Android device that supports USB host (OTG), Android 8.0 or later. A tablet in landscape works best.
+- For the Android app: a device that supports USB host (OTG), Android 8.0 or later. A tablet in landscape works best.
 - OpenOSC firmware on the instrument, 0.21.19 or later (tested on 0.21.19). Hold **MENU** to open
   Settings, then:
   - **Files & USB → USB controller**: Enabled (or Auto);
   - **Device → Performance → Run mode**: 200 / 100. OpenOSC turns USB off in the faster profiles.
-- A USB-C cable. The phone supplies power, so the instrument may charge from the phone.
+- A USB-C cable. The phone or computer supplies power, so the instrument may charge from it.
 
-## Build and install
+## Build the Android app
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug
@@ -74,7 +103,7 @@ trace on its own screen. So a frame is one exchange whenever possible:
   zero), after a command from the app, and otherwise one field every third frame. OpenOSC 0.22+
   answers the grouped `ACQ:SETT?` / `ACQ:STAT?`; on 0.21.x the app reads the same fields one by one.
 - Readouts (frequency, Vpp, Vrms, mean) come from the frame, not from `WAV:MEAS?`, which scans the
-  whole record on the instrument. Frequency prefers the hardware counter.
+  whole record on the instrument. The hardware counter supplies the frequency when the frame cannot.
 
 Measured on a ZT703S with OpenOSC 0.21.19: about 6–9 frames per second with the trace on the
 instrument's screen, about 35 with one of its menus open. Tap the fps counter to see the
