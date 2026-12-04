@@ -25,7 +25,7 @@ class ChannelTrace(
   fun min(i: Int): Double = volts(data[if (peak) 2 * i else i])
   fun max(i: Int): Double = volts(data[if (peak) 2 * i + 1 else i])
   fun time(i: Int): Double = xOrigin + i * xIncrement
-  private fun volts(code: Byte): Double = ((code.toInt() and 0xff) - yReference - yOrigin) * yIncrement
+  fun volts(code: Byte): Double = ((code.toInt() and 0xff) - yReference - yOrigin) * yIncrement
 }
 
 class WaveFrame(val sequence: Long, val channels: List<ChannelTrace>)

@@ -126,7 +126,8 @@ class UsbTmc(private val pipe: TmcPipe) : ScpiTransport {
     var received = minOf(n - HEADER_BYTES, size)
     out.write(chunk, HEADER_BYTES, received)
     while (received < size) {
-      n = pipe.bulkIn(chunk, chunk.size, remaining(deadline))
+      // A whole record takes longer than any one reply's timeout: what counts is that data still arrives.
+      n = pipe.bulkIn(chunk, chunk.size, maxOf(remaining(deadline), STALL_MS))
       if (n < 0) {
         // Mid-transfer: drain the rest so the firmware completes it, and drop this reply.
         resynchronise()
@@ -198,6 +199,7 @@ class UsbTmc(private val pipe: TmcPipe) : ScpiTransport {
   companion object {
     private const val HEADER_BYTES = 12
     private const val CHUNK_BYTES = 16384
+    private const val STALL_MS = 5000
     private const val MAX_TRANSFER = 1 shl 20
     private const val MSG_DEV_DEP_OUT: Byte = 1
     private const val MSG_REQUEST_DEV_DEP_IN: Byte = 2

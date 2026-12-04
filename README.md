@@ -21,6 +21,9 @@ phone or tablet screen over a USB-C cable.
 - **Mirror view**: the instrument's own 320 × 240 screen, scaled up with sharp pixels, plus a
   virtual keypad (F1–F4, arrows, MENU, MODE, HOLD, AUTO, REL). Works in every mode, including the
   multimeter and the generator.
+- **Screenshot** saves the trace and its readouts (or the mirrored screen) to Pictures/ScopeLink.
+  **Save CSV** saves every sample of one acquisition to Download/ScopeLink. On Android 8 and 9, both go
+  to the app's own folder.
 
 There is also a [Linux version](desktop/README.md) in Python, which saves screenshots and waveforms (CSV).
 

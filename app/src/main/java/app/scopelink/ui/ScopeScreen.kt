@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -37,10 +39,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import app.scopelink.scpi.ChannelSettings
 import app.scopelink.scpi.Measurements
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val Background = Color(0xFF0B0E12)
 private val Panel = Color(0xFF141A21)
@@ -58,7 +65,8 @@ private val StopRed = Color(0xFFFF5252)
 
 @Composable
 fun ScopeApp(state: UiState, vm: ScopeViewModel) {
-  Box(Modifier.fillMaxSize().background(Background)) {
+  // Android draws apps behind the status bar (clock, notifications): keep the controls clear of it.
+  Box(Modifier.fillMaxSize().background(Background).safeDrawingPadding()) {
     when (val link = state.link) {
       is Link.Connected -> Column(Modifier.fillMaxSize()) {
         TopBar(state, link, vm)
@@ -182,6 +190,7 @@ private fun TopBar(state: UiState, link: Link.Connected, vm: ScopeViewModel) {
         SegmentedButton(
           selected = state.view == mode,
           onClick = { vm.setView(mode) },
+          enabled = !state.savingCsv, // Switching restarts the poller, which is saving.
           shape = SegmentedButtonDefaults.itemShape(i, ViewMode.entries.size),
         ) { Text(mode.name) }
       }
@@ -193,8 +202,17 @@ private fun TopBar(state: UiState, link: Link.Connected, vm: ScopeViewModel) {
 
 @Composable
 private fun ScopeView(state: UiState, vm: ScopeViewModel) {
+  val picture = rememberGraphicsLayer() // The trace and its readouts, for screenshots.
+  val scope = rememberCoroutineScope()
   Row(Modifier.fillMaxSize()) {
-    Column(Modifier.weight(1f).fillMaxHeight().padding(8.dp)) {
+    Column(
+      Modifier.weight(1f).fillMaxHeight()
+        .drawWithContent {
+          picture.record { this@drawWithContent.drawContent() }
+          drawLayer(picture)
+        }
+        .background(Background).padding(8.dp),
+    ) {
       WaveformView(
         state.frame,
         state.settings,
@@ -203,14 +221,16 @@ private fun ScopeView(state: UiState, vm: ScopeViewModel) {
       ScaleBar(state)
       MeasurementBar(state)
     }
-    ControlPanel(state, vm, Modifier.width(300.dp).fillMaxHeight())
+    ControlPanel(state, vm, Modifier.width(300.dp).fillMaxHeight()) {
+      scope.launch { vm.saveScreenshot(picture.toImageBitmap()) }
+    }
   }
 }
 
 @Composable
 private fun ScaleBar(state: UiState) {
   val s = state.settings ?: return
-  Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+  FlowRow(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
     s.channels.forEachIndexed { i, ch ->
       if (ch.enabled) Text(
         "CH${i + 1}  ${perDiv(ch.scale, "V")}/div  ${if (ch.ac) "AC" else "DC"}  ×${perDiv(ch.probe, "")}",
@@ -227,7 +247,7 @@ private fun ScaleBar(state: UiState) {
 
 @Composable
 private fun MeasurementBar(state: UiState) {
-  Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+  FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
     state.settings?.channels?.forEachIndexed { i, ch ->
       if (!ch.enabled) return@forEachIndexed
       val m: Measurements? = state.measurements[i + 1]
@@ -243,7 +263,21 @@ private fun MeasurementBar(state: UiState) {
 }
 
 @Composable
-private fun ControlPanel(state: UiState, vm: ScopeViewModel, modifier: Modifier) {
+private fun SaveButtons(state: UiState, vm: ScopeViewModel, onScreenshot: () -> Unit) {
+  val padding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    OutlinedButton(onClick = onScreenshot, contentPadding = padding, modifier = Modifier.weight(1f)) { Text("Screenshot") }
+    OutlinedButton(
+      onClick = vm::saveCsv,
+      enabled = !state.savingCsv && (state.link as? Link.Connected)?.meterProfile == false,
+      contentPadding = padding,
+      modifier = Modifier.weight(1f),
+    ) { Text(if (state.savingCsv) "Saving…" else "Save CSV") }
+  }
+}
+
+@Composable
+private fun ControlPanel(state: UiState, vm: ScopeViewModel, modifier: Modifier, onScreenshot: () -> Unit) {
   val s = state.settings
   Column(
     modifier.background(Panel).verticalScroll(rememberScrollState()).padding(12.dp),
@@ -262,6 +296,7 @@ private fun ControlPanel(state: UiState, vm: ScopeViewModel, modifier: Modifier)
       FilledTonalButton(onClick = vm::autoSetup, modifier = Modifier.weight(1f)) { Text("AUTO") }
       FilledTonalButton(onClick = vm::forceTrigger, modifier = Modifier.weight(1f)) { Text("FORCE") }
     }
+    SaveButtons(state, vm, onScreenshot)
     if (s == null) return@Column
 
     Section("Acquisition", Color.White)
@@ -353,12 +388,12 @@ private fun MirrorView(state: UiState, vm: ScopeViewModel) {
         filterQuality = FilterQuality.None, // Sharp pixels when scaling 320 x 240 up.
       )
     }
-    Keypad(vm, Modifier.width(280.dp).fillMaxHeight())
+    Keypad(state, vm, Modifier.width(280.dp).fillMaxHeight())
   }
 }
 
 @Composable
-private fun Keypad(vm: ScopeViewModel, modifier: Modifier) {
+private fun Keypad(state: UiState, vm: ScopeViewModel, modifier: Modifier) {
   Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)) {
     KeyRow { listOf("F1", "F2", "F3", "F4").forEach { Key(it, vm) } }
     Spacer(Modifier.height(8.dp))
@@ -369,6 +404,7 @@ private fun Keypad(vm: ScopeViewModel, modifier: Modifier) {
     KeyRow { Key("MODE", vm); Key("HOLD", vm) }
     KeyRow { Key("AUTO", vm); Key("REL", vm) }
     Text("MODE switches instrument and briefly reconnects USB.", color = Muted, fontSize = 12.sp)
+    SaveButtons(state, vm) { state.mirror?.let(vm::saveScreenshot) }
   }
 }
 

@@ -6,15 +6,18 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.scopelink.scpi.Csv
 import app.scopelink.scpi.FrameParser
 import app.scopelink.scpi.LocalMeasure
 import app.scopelink.scpi.Measurements
@@ -25,8 +28,10 @@ import app.scopelink.scpi.Steps
 import app.scopelink.scpi.TransportLog
 import app.scopelink.scpi.WaveFrame
 import app.scopelink.scpi.plain
+import app.scopelink.scpi.scpiNumber
 import app.scopelink.usb.UsbTmcTransport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class ViewMode { Scope, Mirror }
 
@@ -65,6 +71,8 @@ data class UiState(
   val peakDetect: Boolean = false,
   /** The connection log over the trace (tap the fps counter). */
   val showLog: Boolean = false,
+  /** A CSV capture is being read and written. */
+  val savingCsv: Boolean = false,
 )
 
 class ScopeViewModel(app: Application) : AndroidViewModel(app) {
@@ -203,7 +211,7 @@ class ScopeViewModel(app: Application) : AndroidViewModel(app) {
     client?.let { c -> runCatching { c.close() } }
     client = null
     device = null
-    _state.update { it.copy(link = reason, frame = null, status = null, mirror = null) }
+    _state.update { it.copy(link = reason, frame = null, status = null, mirror = null, savingCsv = false) }
   }
 
   fun setView(mode: ViewMode) {
@@ -224,6 +232,7 @@ class ScopeViewModel(app: Application) : AndroidViewModel(app) {
       while (isActive) {
         val c = client ?: break
         try {
+          if (_state.value.savingCsv) captureCsv(c)
           when (_state.value.view) {
             ViewMode.Mirror -> pollMirror(c)
             ViewMode.Scope ->
@@ -390,7 +399,10 @@ class ScopeViewModel(app: Application) : AndroidViewModel(app) {
       it.copy(settings = settings, status = status, frame = frame ?: it.frame, measurements = values ?: it.measurements)
     }
     timing.add(t1 - t0, 0, t2 - t1, block?.size ?: 0, System.currentTimeMillis() - t0)
-    if (status.stopped) delay(150) // A held record does not change: no need to spin.
+    if (status.stopped) { // A held record does not change: no need to spin.
+      release(c)
+      delay(150)
+    }
   }
 
   /** Averages of each step of a frame, logged every few seconds to show where the time goes. */
@@ -412,7 +424,63 @@ class ScopeViewModel(app: Application) : AndroidViewModel(app) {
   fun setPeakDetect(on: Boolean) = _state.update { it.copy(peakDetect = on) }
   fun toggleLog() = _state.update { it.copy(showLog = !it.showLog) }
 
+  /** Gives back a leased record now rather than with the next message, so the instrument's keys work. */
+  private suspend fun release(c: ScpiClient) {
+    if (!leaseHeld) return
+    leaseHeld = false
+    c.send("WAV:SNAP")
+  }
+
+  // ---- Captures -------------------------------------------------------------------------------
+
+  /** Saves every sample of one acquisition; the poller does it, between two frames. */
+  fun saveCsv() = _state.update { it.copy(savingCsv = true) }
+
+  private suspend fun captureCsv(c: ScpiClient) {
+    val message = try {
+      val rate = scpiNumber(ask(c, "ACQ:SRAT?"))
+      val record = if (rate > 0) scpiNumber(ask(c, "ACQ:MDEP?")) / rate else 0.0
+      framesReady = false // The next frame sets its number of points again.
+      c.send("WAV:POIN 0")
+      // In RUN the instrument waits for a new acquisition, up to 1 s plus the record's duration.
+      val timeout = 3000 + (if (record.isFinite()) record.coerceIn(0.0, 200.0) * 1200 else 0.0).toInt()
+      val block = c.queryBlock("WAV:FRAM?", timeout)
+      leaseHeld = true
+      release(c)
+      if (block == null) "No acquisition arrived. Waiting for a trigger?"
+      else withContext(Dispatchers.IO) {
+        val frame = FrameParser.parse(block)
+        "Saved " + Captures.save(getApplication(), csv = true) { out ->
+          out.bufferedWriter().use { Csv.write(frame, it) }
+        }
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      "Could not save the CSV: ${e.message}"
+    }
+    _state.update { it.copy(savingCsv = false, message = message) }
+  }
+
+  fun saveScreenshot(image: ImageBitmap) {
+    viewModelScope.launch {
+      val message = try {
+        withContext(Dispatchers.IO) {
+          "Saved " + Captures.save(getApplication(), csv = false) {
+            image.asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        "Could not save the screenshot: ${e.message}"
+      }
+      _state.update { it.copy(message = message) }
+    }
+  }
+
   private suspend fun pollMirror(c: ScpiClient) {
+    release(c)
     val bmp = c.queryBlock("DISP:DATA?", 4000) ?: return delay(100)
     val image = BitmapFactory.decodeByteArray(bmp, 0, bmp.size)?.asImageBitmap() ?: return
     _state.update { it.copy(mirror = image) }

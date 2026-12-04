@@ -22,6 +22,12 @@ class LocalMeasureTest {
     assertEquals(1.0, m.rms, 1e-9)
   }
 
+  @Test fun csvHasOneRowPerSample() {
+    val out = StringBuilder()
+    Csv.write(WaveFrame(1, listOf(trace(intArrayOf(-100, 0, 25)))), out)
+    assertEquals("time_s,ch1_V\n0.000000000000,-1\n0.000001000000,0\n0.000002000000,0.25\n", out.toString())
+  }
+
   @Test fun noFrequencyWithoutTwoEdges() {
     val codes = IntArray(1000) { if (it < 600) -50 else 50 } // One rising edge only.
     assertTrue(LocalMeasure.of(trace(codes))!!.frequency.isNaN())
