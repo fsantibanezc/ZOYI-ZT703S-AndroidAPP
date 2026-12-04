@@ -22,6 +22,8 @@ phone or tablet screen over a USB-C cable.
   virtual keypad (F1–F4, arrows, MENU, MODE, HOLD, AUTO, REL). Works in every mode, including the
   multimeter and the generator.
 
+There is also a [Linux version](desktop/README.md) in Python, which saves screenshots and waveforms (CSV).
+
 ## Requirements
 
 - An Android device that supports USB host (OTG), Android 8.0 or later. A tablet in landscape works best.

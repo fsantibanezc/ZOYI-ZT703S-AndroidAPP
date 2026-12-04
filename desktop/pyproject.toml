@@ -1,0 +1,18 @@
+[project]
+name = "scopelink"
+version = "0.1.0"
+description = "Desktop client for a ZT703S running OpenOSC"
+readme = "README.md"
+license = "GPL-3.0-only"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pyserial>=3.5", "PySide6-Essentials>=6.6"]
+
+[project.gui-scripts]
+scopelink = "scopelink.ui:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
