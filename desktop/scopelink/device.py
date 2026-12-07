@@ -15,6 +15,9 @@ USB_ID = (0x0483, 0x572A)
 FAST_POINTS = 1200
 PEAK_BUCKETS = 600
 
+# A window of the record: samples [first, end). None is the whole record.
+Window = tuple[int, int]
+
 
 class LinkError(Exception):
     """The link is lost or out of step: close the scope and open it again."""
@@ -39,6 +42,16 @@ class Trace:
 class Frame:
     sequence: int
     traces: list[Trace]
+    first: int = 0  # The record sample the traces start at.
+    samples: int = 0  # The record's length; 0 when not known.
+
+    def trigger_index(self, sample_rate: float) -> float | None:
+        """The trigger's record sample, or None for an untriggered record (its x-origin counts
+        from the record's start instead of from the trigger)."""
+        if not self.traces or not sample_rate > 0:
+            return None
+        index = self.first - self.traces[0].x_origin * sample_rate
+        return None if abs(index) < 0.5 else index
 
 
 def parse_frame(payload: bytes) -> Frame:
@@ -92,7 +105,10 @@ class Scope:
         self._cancelled = threading.Event()
         self._buffer = bytearray()
         self._leased = False
-        self._points: int | None = None
+        self._windowed = False  # Whether this session set WAV:STAR/STOP: they can not be unset.
+        self._first = 0  # WAV:STAR - 1.
+        self._applied: tuple | None = None  # WAV:POIN:MODE, WAV:POIN and the window in force.
+        self.samples = 0  # The length of the last frame's record; 0 when not known.
         try:
             self._serial = serial.Serial(port, timeout=0.05, write_timeout=2, exclusive=True)
         except OSError as e:
@@ -190,6 +206,9 @@ class Scope:
     def query_block(self, command: str, timeout: float = 4, progress=None) -> bytes | None:
         """A definite-length block, or None when the instrument answers NAN."""
         self.send(command)
+        return self._block(timeout, progress)
+
+    def _block(self, timeout: float, progress=None) -> bytes | None:
         deadline = time.monotonic() + timeout
         while len(self._buffer) < 2:
             self._fill(deadline)
@@ -221,26 +240,69 @@ class Scope:
             self._leased = False
             self._write("WAV:SNAP\n")
 
-    def _set_points(self, points: int):
-        if self._points is None:
-            self.send("WAV:POIN:MODE STR")
-        if self._points != points:
-            self.send(f"WAV:POIN {points}")
-            self._points = points
+    def frame(self, points: int = FAST_POINTS, peak: bool = False, timeout: float = 4, progress=None,
+              window: Window | None = None) -> Frame | None:
+        """The next acquisition (or the held one): `points` evenly spaced samples per channel of
+        `window`, 0 for all of them, or as many min/max pairs when `peak`. None when no acquisition arrived."""
+        return self.poll((), points, peak, timeout, progress, window, ahead=False)[1]
 
-    def frame(self, points: int = FAST_POINTS, peak: bool = False, timeout: float = 4, progress=None) -> Frame | None:
-        """The next acquisition (or the held one): `points` evenly spaced samples per channel, 0 for
-        all of them, or min/max pairs when `peak`. None when no acquisition arrived."""
-        if not peak:
-            self._set_points(points)
-        payload = self.query_block(f"WAV:ENV? {PEAK_BUCKETS}" if peak else "WAV:FRAM?", timeout, progress)
+    def _setup(self, points: int, peak: bool, window: Window | None) -> tuple[list[str], tuple]:
+        if window is None and self._windowed and self.samples:
+            window = (0, self.samples)  # STAR/STOP can not be unset.
+        peak = peak and points > 0
+        wanted = (peak, PEAK_BUCKETS if peak else points, window)
+        commands = [f"WAV:POIN:MODE {'PEAK' if peak else 'STR'}", f"WAV:POIN {wanted[1]}"]
+        if window is not None:
+            commands += [f"WAV:STAR {window[0] + 1}", f"WAV:STOP {window[1]}"]
+        return commands, wanted
+
+    def _apply(self, wanted: tuple):
+        self._applied = wanted
+        if wanted[2] is not None:
+            self._first, self._windowed = wanted[2][0], True
+
+    def poll(self, queries=(), points: int = FAST_POINTS, peak: bool = False, timeout: float = 4, progress=None,
+             window: Window | None = None, source: int | None = None, ahead: bool = True) -> tuple[list[str], Frame | None]:
+        """A frame, and in the same message setting queries, and with `source` (a channel that is on)
+        the record's length (`samples`). With `ahead`, a changed `points`, `peak` or `window` is set
+        after the frame, for the next one.
+
+        The instrument answers once per pass of its main loop, so a message costs a pass, but at
+        timebases from about 100 us/div anything before WAV:FRAM? in it makes the frame wait
+        (28 fps to 8): the queries and settings go after it."""
+        commands, wanted = self._setup(points, peak, window)
+        if wanted == self._applied:
+            commands = []
+        elif not ahead or self._applied is None or self._applied[1] == 0:  # Not after a frame of every sample.
+            self.send(";:".join(commands))
+            self._apply(wanted)
+            commands = []
+        first = self._first  # The frame is taken with the settings in force now.
+        # With WAV:POIN 0 the preamble gives the record's length, and it describes the record the
+        # frame was taken from: unchecked against STAR/STOP, it also gives it when they are outside it.
+        length = [f"WAV:SOUR CHAN{source}", "WAV:POIN 0", "WAV:PRE?"] if source else []
+        if length and not commands:
+            commands = [f"WAV:POIN {self._applied[1]}"]
+        self.send(";:".join(["WAV:FRAM?", *queries, *length, *commands]))
+        payload = self._block(timeout, progress)
+        if payload is not None:
+            self._leased = True
+        replies = [self._line(timeout).decode("ascii", "replace").strip() for _ in queries]
+        if length:
+            fields = self._line(timeout).decode("ascii", "replace").split(",")
+            if len(fields) > 2 and fields[2].strip().isdigit():
+                self.samples = int(fields[2])
+        self._apply(wanted)
         if payload is None:
-            return None
-        self._leased = True
-        return parse_frame(payload)
+            return replies, None
+        frame = parse_frame(payload)
+        frame.first, frame.samples = first, self.samples
+        return replies, frame
 
     def capture(self, timeout: float = 4, progress=None) -> Frame | None:
         """Every sample of one acquisition, all channels that are on."""
+        if self._windowed and not self.samples:
+            self.poll((), timeout=timeout, source=1, ahead=False)  # Learns the record's length.
         frame = self.frame(0, timeout=timeout, progress=progress)
         self.release()
         return frame

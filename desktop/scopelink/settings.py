@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .device import Trace
+from .device import Frame, Trace
 
 # Read one by one: the grouped ACQ:SETT? needs OpenOSC 0.22, these work on every version.
 QUERIES = [
@@ -77,6 +77,39 @@ class Settings:
                    2 if v["TRIG:EDGE:SOUR?"].endswith("2") else 1, not v["TRIG:EDGE:SLOP?"].upper().startswith("NEG"),
                    number(v["TRIG:EDGE:LEV?"]), number(v["ACQ:SRAT?"]), number(v["ACQ:MDEP?"]),
                    [channel(1), channel(2)])
+
+
+def _fraction(s: Settings) -> float:
+    """The trigger position as a share of the screen: the middle while it is not known."""
+    return s.trigger_position / 100 if math.isfinite(s.trigger_position) else 0.5
+
+
+def screen_start(s: Settings, samples: int, trigger: float | None) -> float:
+    """The record sample at the left edge of the instrument's screen, placed as the firmware places
+    it: the trigger as far into the screen as into the record. An untriggered record is placed by
+    the point a trigger would be at, the trigger position's share of the record."""
+    if trigger is None:
+        trigger = _fraction(s) * (samples - 1)
+    return trigger - 10 * s.time_scale * s.sample_rate * trigger / (samples - 1)
+
+
+def window(s: Settings, samples: int, trigger: float | None, margin: float = 0.05) -> tuple[int, int] | None:
+    """The record samples [first, end) to fetch for the screen, with `margin` of it either side:
+    at short timebases the screen shows a small part of the record. None for the whole record."""
+    span = 10 * s.time_scale * s.sample_rate
+    if not (samples > 1 and math.isfinite(span) and 0 < span * (1 + 2 * margin) < samples):
+        return None
+    start = screen_start(s, samples, trigger) - span * margin
+    return max(0, math.floor(start)), min(samples, math.ceil(start + span * (1 + 2 * margin)) + 2)
+
+
+def screen_left(s: Settings, frame: Frame) -> float:
+    """The time at the screen's left edge, on the frame's own time axis: from the trigger, or for an
+    untriggered record from its start."""
+    if not frame.samples > 1 or not s.sample_rate > 0:  # Not known: as from the trigger position.
+        return -_fraction(s) * 10 * s.time_scale
+    trigger = frame.trigger_index(s.sample_rate)
+    return (screen_start(s, frame.samples, trigger) - (trigger or 0)) / s.sample_rate
 
 
 @dataclass

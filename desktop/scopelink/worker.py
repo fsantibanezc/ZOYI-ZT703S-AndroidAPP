@@ -11,7 +11,11 @@ from pathlib import Path
 from PySide6.QtCore import QThread, Signal
 
 from .device import LinkError, Scope, find_port, save_csv
-from .settings import QUERIES, TIMEBASES, VOLTS, Settings, plain, step
+from .settings import QUERIES, TIMEBASES, VOLTS, Settings, plain, step, window
+
+# Settings that do not change the frame, or that place its window in the record.
+UNSEEN = ["TIM:SCAL?", "TRIG:POS?", "ACQ:SRAT?"]
+RECORD = ["TIM:SCAL?", "ACQ:SRAT?", "ACQ:MDEP?", "CHAN1:DISP?", "CHAN2:DISP?"]  # Settings a record's length follows.
 
 
 class Worker(QThread):
@@ -75,11 +79,7 @@ class Worker(QThread):
                 continue
             try:
                 screen = scope.query("SYST:MODE?")
-                self._jobs = queue.SimpleQueue()  # Requests for the old connection.
-                self._values = {}
-                self._pending = list(QUERIES)
-                self._rotation = self._frames = 0
-                self._signature = self._sequence = None
+                self._begin()
                 self.connected.emit(scope.version, scope.meter, screen)
                 self._poll(scope)
             except LinkError as e:
@@ -88,6 +88,17 @@ class Worker(QThread):
             finally:
                 self._scope = None
                 scope.close()
+
+    def _begin(self):
+        """Forgets the last connection's state."""
+        self._jobs = queue.SimpleQueue()  # Requests for the old connection.
+        self._values = {}
+        self._pending = list(QUERIES)
+        self._rotation = 0
+        self._signature = self._sequence = None
+        self._trigger: float | None = None  # The last frame's trigger sample.
+        self._record: list | None = None  # RECORD's values when the record's length was last asked for.
+        self._ask_length = 0  # Frames that still ask for it.
 
     def _idle(self, seconds: float):
         end = time.monotonic() + seconds
@@ -115,24 +126,40 @@ class Worker(QThread):
 
     def _poll_scope(self, scope: Scope):
         # Each exchange waits for a pass of the instrument's main loop, which is slow while it draws
-        # its own trace. So settings are read when a frame or a command shows they may have changed,
-        # and otherwise one every third frame.
-        if len(self._values) < len(QUERIES):
-            batch, self._pending = self._pending, []
-        elif self._pending:
-            batch, self._pending = self._pending[:4], self._pending[4:]
-        elif self._frames % 3 == 0:
-            batch, self._rotation = [QUERIES[self._rotation]], (self._rotation + 1) % len(QUERIES)
-        else:
-            batch = []
-        for q in batch:
-            self._values[q] = scope.query(q)
+        # its own trace, so settings are read in the frame's own message. Those a frame shows are
+        # read when it, or a command, shows they may have changed; those it can not show (the
+        # timebase and trigger position change the screen, not the record) with every frame; and
+        # one more in turn, so that the rest follow too.
+        unseen = [*UNSEEN, QUERIES[self._rotation]] if len(self._values) == len(QUERIES) else []
+        self._rotation = (self._rotation + 1) % len(QUERIES)
+        batch = self._pending + [q for q in unseen if q not in self._pending]
+        self._pending = []
+        known = Settings.parse(self._values) if len(self._values) == len(QUERIES) else None
+        # Only the part of the record on the instrument's screen: spread over the whole record, the
+        # points would be far apart at short timebases (2 us/div: 12 of 1200 on screen).
+        span = window(known, scope.samples, self._trigger) if known else None
+        # The record's length (for the window) costs another pass: asked for only while it may change.
+        record = [self._values.get(q) for q in RECORD]
+        if record != self._record:
+            self._record, self._ask_length = record, 3  # A frame or two may still be the last setting's.
+        source = None
+        if self._ask_length or not scope.samples:
+            source = next((n for n, c in enumerate(known.channels, 1) if c.enabled), None) if known else 1
+        length = scope.samples
+        replies, frame = scope.poll(batch, peak=self.peak, timeout=self._timeout(known) if known else 4,
+                                    window=span, source=source)
+        if source:
+            # Again while it changes (a Roll record grows) or the frame failed (a window past its end).
+            self._ask_length = max(self._ask_length - 1, int(scope.samples != length))
+        if frame is None:
+            self._ask_length = max(self._ask_length, 1)
+        before = dict(self._values)
+        self._values.update(zip(batch, replies))
         settings = Settings.parse(self._values)
-        if batch:
+        if self._values != before:
             self.settings_changed.emit(settings)
-        frame = scope.frame(peak=self.peak, timeout=self._timeout(settings))
-        self._frames += 1
         if frame:
+            self._trigger = frame.trigger_index(settings.sample_rate)
             self._notice(frame, settings)
             self.frame_ready.emit(frame)
         if settings.stopped:
@@ -164,7 +191,7 @@ class Worker(QThread):
             if before[ch][:2] != signature[ch][:2]:
                 self._refresh("TIM:", "TRIG:POS?", "ACQ:")
             if before[ch][2:] != signature[ch][2:]:
-                self._refresh(f"CHAN{ch}:")
+                self._refresh(f"CHAN{ch}:", "TRIG:EDGE:LEV?")  # As for a command to the channel.
 
     # ---- Requests
 

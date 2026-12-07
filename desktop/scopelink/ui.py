@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QFrame, QGridLayout, 
                                QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from .device import Frame
-from .settings import Settings, measure, si
+from .settings import Settings, measure, screen_left, si
 from .worker import Worker
 
 CHANNEL_COLORS = ["#ffd84d", "#4dd8ff"]
@@ -125,11 +125,11 @@ class Plot(QWidget):
             return h / 2 - (volts + c.offset) / c.scale * h / 8
 
         span = s.time_scale * 10
+        left = screen_left(s, self.frame) if self.frame else 0
         for t in self.frame.traces if self.frame else []:
             c = s.channels[t.channel - 1]
             if not c.enabled or not c.scale > 0:
                 continue
-            left = 0 if t.x_origin == 0 else -fraction * span  # x_origin 0: not triggered.
             x = (t.time - left) / span * w
             seen = np.flatnonzero((x >= -2) & (x <= w + 2))
             if not len(seen):
